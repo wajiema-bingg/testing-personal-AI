@@ -3175,6 +3175,62 @@ return Pe}()
         }
         /* @wllama:end */
 
+        /* ========== Saved Chats Sidebar ========== */
+        #savedChatsSidebar {
+            position: fixed;
+            top: 0; right: -340px;
+            width: 320px; height: 100dvh;
+            background: var(--chat-bg);
+            border-left: 1px solid var(--border-color);
+            box-shadow: -6px 0 24px rgba(0,0,0,0.12);
+            transition: right 0.25s ease;
+            z-index: 60;
+            display: flex; flex-direction: column;
+        }
+        #savedChatsSidebar.open { right: 0; }
+        .sc-header {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 14px 16px; border-bottom: 1px solid var(--border-color);
+            font-weight: 700; flex-shrink: 0;
+        }
+        .sc-close {
+            background: transparent; border: none; cursor: pointer;
+            font-size: 1rem; color: var(--text-main); opacity: 0.6; padding: 4px 8px;
+        }
+        .sc-close:hover { opacity: 1; }
+        #scList { flex: 1; overflow-y: auto; padding: 8px; }
+        .sc-item {
+            display: flex; align-items: center; gap: 8px;
+            padding: 10px 12px; border-radius: 10px; cursor: pointer;
+            border: 1px solid transparent;
+        }
+        .sc-item:hover { background: rgba(59,130,246,0.08); border-color: var(--border-color); }
+        .sc-item-title {
+            flex: 1; min-width: 0;
+            font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .sc-item-meta { font-size: 0.7rem; opacity: 0.55; flex-shrink: 0; }
+        .sc-item-del {
+            background: transparent; border: none; cursor: pointer;
+            color: #ef4444; opacity: 0; font-size: 0.85rem; padding: 2px 6px; flex-shrink: 0;
+        }
+        .sc-item:hover .sc-item-del { opacity: 0.7; }
+        .sc-item-del:hover { opacity: 1 !important; }
+        .sc-empty { text-align: center; opacity: 0.5; font-size: 0.85rem; padding: 32px 16px; }
+        .sc-footer {
+            padding: 10px 16px; font-size: 0.7rem; opacity: 0.55;
+            border-top: 1px solid var(--border-color); flex-shrink: 0;
+        }
+        .sc-fab {
+            position: fixed; right: 18px; bottom: 120px;
+            width: 44px; height: 44px; border-radius: 50%;
+            background: var(--primary); color: white; border: none;
+            font-size: 1.1rem; cursor: pointer; z-index: 40;
+            box-shadow: 0 4px 14px rgba(0,0,0,0.2);
+            transition: transform 0.15s ease, box-shadow 0.15s ease;
+        }
+        .sc-fab:hover { transform: scale(1.08); box-shadow: 0 6px 18px rgba(0,0,0,0.28); }
+
     </style>
 </head>
 <body>
@@ -3327,11 +3383,11 @@ return Pe}()
                     <div id="wllamaTemplateHint" class="field-hint">Auto reads the model's embedded template.</div>
 
                     <label for="settingWllamaCtx">Context Window (tokens)</label>
-                    <input type="number" id="settingWllamaCtx" value="16384" min="0" step="512" style="margin-bottom: 4px; width: 100%;">
-                    <div class="field-hint">Applied on load. Halved automatically if it doesn't fit; 0 = 1024.</div>
+                    <input type="number" id="settingWllamaCtx" value="4096" min="0" step="512" style="margin-bottom: 4px; width: 100%;">
+                    <div class="field-hint">Applied on load. Halved automatically if it doesn't fit; 0 = 1024. On a 4 GB device, 2048-4096 is the comfortable range.</div>
 
                     <label for="settingWllamaMaxTokens">Max Output Tokens (per reply)</label>
-                    <input type="number" id="settingWllamaMaxTokens" value="4096" min="1" step="128" style="margin-bottom: 4px; width: 100%;">
+                    <input type="number" id="settingWllamaMaxTokens" value="1024" min="1" step="128" style="margin-bottom: 4px; width: 100%;">
                     <div class="field-hint">Applied immediately; must fit the context window.</div>
 
                     <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
@@ -3420,6 +3476,15 @@ return Pe}()
 
     <main>
         <div id="chat-container">
+            <div id="savedChatsSidebar" aria-label="Saved chats">
+                <div class="sc-header">
+                    <span class="sc-title">💾 Saved Chats</span>
+                    <button type="button" id="scCloseBtn" class="sc-close" title="Close">✕</button>
+                </div>
+                <div id="scList"></div>
+                <div class="sc-footer">Chats are saved automatically on this device after every reply.</div>
+            </div>
+            <button type="button" id="savedChatsBtn" class="sc-fab" title="Saved chats" aria-label="Saved chats">💾</button>
             <div id="mainScreenCloudWarning" style="display: none; background: rgba(254, 243, 199, 0.85); color: #92400e; padding: 10px 16px; font-size: 0.85rem; border-bottom: 1px solid #fcd34d; align-items: center; justify-content: center; gap: 8px; flex-shrink: 0; box-shadow: 0 2px 5px rgba(0,0,0,0.05); z-index: 10;">
                 <span style="font-size: 1.1rem;">⚠️</span>
                 <span><b>Privacy Warning:</b> You are using a cloud provider (<span id="mainCloudProviderName"></span>). Your chat data leaves your local machine.</span>
@@ -3513,11 +3578,27 @@ return Pe}()
     <!-- @wllama:end -->
     <script>
 // ========== Configuration ==========
+        // Low-memory device profile: 4 GB machines (like a Celeron N4500 Chromebook)
+        // can't afford generous defaults — a 16K-token context alone can ask the WASM
+        // heap for more memory than the OS has free. Everything here is a starting
+        // point the settings can still override.
+        const DEVICE_RAM_GB = (navigator.deviceMemory
+            || (performance.memory ? performance.memory.jsHeapSizeLimit / (1 << 30) : 0)
+            || 4);
+        const LOW_MEMORY_DEVICE = DEVICE_RAM_GB <= 4.5;
         const CONSTANTS = {
-            THROTTLE_MS: 80,
+            // Streaming re-renders markdown; on a 2-core Celeron that competes directly
+            // with the inference worker for CPU, so render less often.
+            THROTTLE_MS: LOW_MEMORY_DEVICE ? 250 : 80,
             MAX_TEXTAREA_HEIGHT_PX: 200,
-            MAX_IMAGE_DIM_PX: 1568
+            // Vision attachments are downscaled to this; smaller means less canvas
+            // memory and a smaller payload on tight devices.
+            MAX_IMAGE_DIM_PX: LOW_MEMORY_DEVICE ? 1024 : 1568
         };
+        // Largest GGUF that can realistically coexist with the browser on 4 GB total:
+        // the OS and browser take ~1.5-2 GB, the model is read twice during load, and
+        // the KV cache and compute buffers come on top. Bigger files load, then OOM.
+        const LOW_MEMORY_MAX_MODEL_BYTES = 1.5 * 1024 * 1024 * 1024;
 
         // Escape text destined for HTML / attribute contexts.
         function escapeHtml(str) {
@@ -4174,6 +4255,7 @@ Rules:
             const customOpt = personaSelect.querySelector('option[value="custom"]');
             if (customOpt) customOpt.remove();
             showToast(`${PERSONAS[key].icon} Switched to ${PERSONAS[key].label}`);
+            if (typeof saveSettings === "function") saveSettings();
         }
         personaSelect.addEventListener("change", (e) => {
             switchPersona(e.target.value);
@@ -4915,6 +4997,7 @@ Rules:
             updateContextGauge();
             updateOverlay();
             updateMainCloudWarning();
+            saveSettings();
             closeModalEl(settingsModal);
         });
 
@@ -4986,6 +5069,11 @@ Rules:
         function wllamaPreflightSize(bytes) {
             if (!WLLAMA_HAS_JSPI && bytes >= WLLAMA_NO_JSPI_MAX_BYTES) {
                 return `This model is ${(bytes / 1073741824).toFixed(1)} GB, but without WebAssembly JSPI this browser must fit the whole file into a 4 GB WASM heap and the load will fail. Use Chrome/Edge or Firefox 153+, or pick a smaller quantization.`;
+            }
+            // On a 4 GB device even models the heap could technically hold will take
+            // the whole system down with them. Stop them before the download.
+            if (LOW_MEMORY_DEVICE && bytes > LOW_MEMORY_MAX_MODEL_BYTES) {
+                return `This model is ${(bytes / 1073741824).toFixed(1)} GB — too large for a ${DEVICE_RAM_GB.toFixed(0)} GB device like this one. The system and browser already use most of the RAM, so pick a smaller quantization (a Q4 file under ~1.5 GB runs well).`;
             }
             return null;
         }
@@ -5072,6 +5160,9 @@ Rules:
                         }
                     );
                     const loadOptions = useWebGpu ? {} : { n_gpu_layers: 0 };
+                    // On a low-memory device cap threads at the core count: oversubscribing
+                    // a 2-core Celeron adds memory pressure without speed.
+                    if (LOW_MEMORY_DEVICE) loadOptions.n_threads = Math.max(1, navigator.hardwareConcurrency || 2);
                     if (attemptCtx) loadOptions.n_ctx = attemptCtx;
                     // Keep reasoning inline in the content as literal <think>…</think>.
                     // llama.cpp's default ("auto") splits it into a separate reasoning
@@ -5535,6 +5626,7 @@ Rules:
         function startNewChat() {
             // New chat inherits current active persona
             messages = [{"role": "system", "content": SYSTEM_PROMPT}];
+            scCurrentChatId = null;
             forks.clear();
             cancelEdit();
             resetComposer();
@@ -5562,13 +5654,27 @@ Rules:
             if (e.target === newChatConfirmModal) closeModalEl(newChatConfirmModal);
         });
 
-        // The conversation lives only in this tab, so a refresh or an accidental Ctrl+W ends
-        // it for good. Browsers supply their own wording; this only opts into the prompt.
-        window.addEventListener("beforeunload", (e) => {
-            if (!hasConversation()) return;
-            e.preventDefault();
-            e.returnValue = "";
-        });
+        // The conversation is auto-saved to this device after every reply, so a
+        // refresh no longer destroys it — and the newest saved chat is restored on
+        // startup. The old beforeunload warning is gone because it would be lying.
+        (async function restoreLastChat() {
+            try {
+                const db = await scOpen();
+                const rows = (await scRequest(scTx(db, "readonly"), "getAll")) || [];
+                if (!rows.length) return;
+                rows.sort((a, b) => b.updatedAt - a.updatedAt);
+                const last = rows[0];
+                renderImportedChat({
+                    system: personaKeyFor(last.systemPrompt || "") ? last.systemPrompt : (last.systemPrompt || ""),
+                    turns: (last.messages || []).filter(m => m.role !== "system").map(m => ({
+                        role: m.role,
+                        isSummary: !!m.isSummary,
+                        content: typeof m.content === "string" ? m.content : contentToText(m.content),
+                    })),
+                });
+                scCurrentChatId = last.id;
+            } catch { /* first run or storage unavailable — start empty */ }
+        })();
 
         let toastTimeout = null;
         function showToast(message, opts) {
@@ -7480,6 +7586,7 @@ Rules:
                         return;
                     }
                     messages.push({"role": "assistant", "content": buildFinalHistory(ctx.fullRawText, ctx.aiReasoning), uid});
+                    if (typeof scSaveChat === "function") scSaveChat();
                 },
                 onFailure: (error, ctx) => {
                     ctx.failed = true;
@@ -7627,8 +7734,14 @@ Rules:
             return contentId;
         }
         // ========== Theme Toggle ==========
+        // Persisted: an explicit choice survives a refresh; otherwise the OS preference
+        // decides, exactly as before.
+        const THEME_KEY = "hermit.theme";
         const themeToggleBtn = document.getElementById("themeToggleBtn");
-        let isDarkMode = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        const savedTheme = (() => { try { return localStorage.getItem(THEME_KEY); } catch { return null; } })();
+        let isDarkMode = savedTheme
+            ? savedTheme === "dark"
+            : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
         
         function applyTheme() {
             if (isDarkMode) {
@@ -7644,8 +7757,11 @@ Rules:
         // Initial application
         applyTheme();
         
-        // Listen for OS changes
+        // Listen for OS changes — only while the user has not picked a theme themselves.
         window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', event => {
+            let chosen = null;
+            try { chosen = localStorage.getItem(THEME_KEY); } catch {}
+            if (chosen) return;
             isDarkMode = event.matches;
             applyTheme();
         });
@@ -7654,9 +7770,233 @@ Rules:
         if (themeToggleBtn) {
             themeToggleBtn.addEventListener("click", () => {
                 isDarkMode = !isDarkMode;
+                try { localStorage.setItem(THEME_KEY, isDarkMode ? "dark" : "light"); } catch {}
                 applyTheme();
             });
         }
+
+        // ========== Settings Persistence ==========
+        // The app runs entirely on this machine, so browser-local storage is the right
+        // home for its setup: nothing leaves the device, and a refresh no longer resets
+        // the backend, model and sampling choices.
+        const SETTINGS_KEY = "hermit.settings.v1";
+
+        function saveSettings() {
+            const state = {
+                backendMode: (typeof backendMode !== "undefined" && backendMode) || "api",
+                apiUrl: API_URL, apiKey: API_KEY, modelName: MODEL_NAME,
+                temperature: TEMPERATURE, maxTokens: MAX_TOKENS, topP: TOP_P,
+                presencePenalty: PRESENCE_PENALTY, frequencyPenalty: FREQUENCY_PENALTY,
+                seed: SEED, topK: TOP_K, minP: MIN_P, repeatPenalty: REPEAT_PENALTY,
+                dropReasoning: DROP_REASONING,
+                persona: activePersona,
+                systemPrompt: activePersona === "custom" ? SYSTEM_PROMPT : null,
+                wllama: {
+                    url: document.getElementById("settingWllamaUrl").value,
+                    ctx: document.getElementById("settingWllamaCtx").value,
+                    maxTokens: document.getElementById("settingWllamaMaxTokens").value,
+                    webGpu: document.getElementById("wllamaWebGpuToggle").checked,
+                    template: document.getElementById("settingWllamaTemplate").value,
+                },
+            };
+            try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(state)); } catch {}
+        }
+
+        // Applies what saveSettings wrote. Called once at startup. The GGUF itself is
+        // never persisted — a multi-GB model is re-picked by the user on purpose.
+        function loadSettings() {
+            let s = null;
+            try { s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "null"); } catch {}
+            if (!s) return;
+            if (s.theme === "dark" || s.theme === "light") {
+                isDarkMode = s.theme === "dark";
+                applyTheme();
+            }
+            if (s.apiUrl) API_URL = s.apiUrl;
+            if (s.apiKey) API_KEY = s.apiKey;
+            if (s.modelName) MODEL_NAME = s.modelName;
+            if (Number.isFinite(s.temperature)) TEMPERATURE = s.temperature;
+            if ("maxTokens" in s) MAX_TOKENS = s.maxTokens;
+            if (Number.isFinite(s.topP)) TOP_P = s.topP;
+            if (Number.isFinite(s.presencePenalty)) PRESENCE_PENALTY = s.presencePenalty;
+            if (Number.isFinite(s.frequencyPenalty)) FREQUENCY_PENALTY = s.frequencyPenalty;
+            if ("seed" in s) SEED = s.seed;
+            if ("topK" in s) TOP_K = s.topK;
+            if ("minP" in s) MIN_P = s.minP;
+            if ("repeatPenalty" in s) REPEAT_PENALTY = s.repeatPenalty;
+            if (typeof s.dropReasoning === "boolean") DROP_REASONING = s.dropReasoning;
+            if (s.wllama) {
+                if (typeof s.wllama.url === "string") document.getElementById("settingWllamaUrl").value = s.wllama.url;
+                if (s.wllama.ctx !== undefined) document.getElementById("settingWllamaCtx").value = s.wllama.ctx;
+                if (s.wllama.maxTokens !== undefined) document.getElementById("settingWllamaMaxTokens").value = s.wllama.maxTokens;
+                if (typeof s.wllama.webGpu === "boolean") document.getElementById("wllamaWebGpuToggle").checked = s.wllama.webGpu;
+                if (typeof s.wllama.template === "string") document.getElementById("settingWllamaTemplate").value = s.wllama.template;
+            }
+            if (s.persona && PERSONAS[s.persona]) {
+                activePersona = s.persona;
+                SYSTEM_PROMPT = PERSONAS[s.persona].prompt;
+                personaSelect.value = s.persona;
+            }
+            if (typeof s.systemPrompt === "string" && s.systemPrompt.trim()) applySystemPrompt(s.systemPrompt);
+            if (s.backendMode === "wllama" || s.backendMode === "api") backendMode = s.backendMode;
+            updateOverlay();
+            updateMainCloudWarning();
+        }
+        loadSettings();
+
+        // ========== Saved Chats (IndexedDB) ==========
+        // Every finished turn is written to a local IndexedDB store, so the
+        // conversation survives refreshes and the app keeps its promise that nothing
+        // ever leaves the device. The GGUF model itself is never stored.
+        const SC_DB_NAME = "hermit-chats";
+        const SC_DB_STORE = "chats";
+        let scDbPromise = null;
+        let scCurrentChatId = null;
+
+        function scOpen() {
+            if (scDbPromise) return scDbPromise;
+            scDbPromise = new Promise((resolve, reject) => {
+                const req = indexedDB.open(SC_DB_NAME, 1);
+                req.onupgradeneeded = () => {
+                    const db = req.result;
+                    if (!db.objectStoreNames.contains(SC_DB_STORE)) {
+                        db.createObjectStore(SC_DB_STORE, { keyPath: "id" });
+                    }
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error);
+            });
+            return scDbPromise;
+        }
+
+        function scTx(db, mode) {
+            return db.transaction(SC_DB_STORE, mode).objectStore(SC_DB_STORE);
+        }
+
+        function scRequest(store, method, ...args) {
+            return new Promise((resolve, reject) => {
+                const req = store[method](...args);
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error);
+            });
+        }
+
+        // One row per chat. `messages` is the live history array (plain data: role,
+        // content, uid), `updatedAt` drives sidebar ordering, `title` is the first
+        // user message trimmed — never a prompt to the model.
+        async function scSaveChat() {
+            if (!messages.some(m => m.role !== "system")) return;
+            try {
+                const db = await scOpen();
+                const existing = scCurrentChatId
+                    ? await scRequest(scTx(db, "readonly"), "get", scCurrentChatId)
+                    : null;
+                const firstUser = messages.find(m => m.role === "user");
+                const title = firstUser
+                    ? (contentToText(firstUser.content).trim().slice(0, 60) || "Untitled chat")
+                    : "Untitled chat";
+                const row = {
+                    id: existing ? existing.id : (crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random())),
+                    title,
+                    updatedAt: Date.now(),
+                    messages: JSON.parse(JSON.stringify(messages.filter(m => m.role !== "system" || true))),
+                    systemPrompt: SYSTEM_PROMPT,
+                    persona: activePersona,
+                };
+                await scRequest(scTx(db, "readwrite"), "put", row);
+                scCurrentChatId = row.id;
+                renderSavedChatsList();
+            } catch (e) {
+                // Storage can be full or blocked (private mode). The chat keeps
+                // working in memory; only the sidebar suffers.
+                wllamaLog("warn", "Chat auto-save failed:", e && e.message || e);
+            }
+        }
+
+        async function scDeleteChat(id) {
+            try {
+                const db = await scOpen();
+                await scRequest(scTx(db, "readwrite"), "delete", id);
+                if (scCurrentChatId === id) scCurrentChatId = null;
+                renderSavedChatsList();
+            } catch (e) {
+                showToast("⚠️ Could not delete the saved chat.", { error: true });
+            }
+        }
+
+        async function renderSavedChatsList() {
+            const list = document.getElementById("scList");
+            if (!list) return;
+            let rows = [];
+            try {
+                const db = await scOpen();
+                rows = (await scRequest(scTx(db, "readonly"), "getAll")) || [];
+            } catch { return; }
+            rows.sort((a, b) => b.updatedAt - a.updatedAt);
+            list.innerHTML = "";
+            if (!rows.length) {
+                const empty = document.createElement("div");
+                empty.className = "sc-empty";
+                empty.textContent = "No saved chats yet. Start a conversation — it will appear here.";
+                list.appendChild(empty);
+                return;
+            }
+            for (const row of rows) {
+                const item = document.createElement("div");
+                item.className = "sc-item";
+                const title = document.createElement("span");
+                title.className = "sc-item-title";
+                title.textContent = row.title; // textContent: stored text is data, not HTML
+                const meta = document.createElement("span");
+                meta.className = "sc-item-meta";
+                const d = new Date(row.updatedAt);
+                meta.textContent = d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+                const del = document.createElement("button");
+                del.type = "button";
+                del.className = "sc-item-del";
+                del.title = "Delete this chat";
+                del.textContent = "🗑";
+                del.addEventListener("click", (e) => {
+                    e.stopPropagation();
+                    scDeleteChat(row.id);
+                });
+                item.append(title, meta, del);
+                item.addEventListener("click", () => scLoadChat(row.id));
+                list.appendChild(item);
+            }
+        }
+
+        // Restore a saved chat using the same renderer the import flow uses, so
+        // bubbles, math, code, and diagrams all come back identical.
+        async function scLoadChat(id) {
+            if (isWaiting) { showToast("⏳ Wait for the current response to finish."); return; }
+            try {
+                const db = await scOpen();
+                const row = await scRequest(scTx(db, "readonly"), "get", id);
+                if (!row) return;
+                renderImportedChat({
+                    system: personaKeyFor(row.systemPrompt || "") ? row.systemPrompt : (row.systemPrompt || ""),
+                    turns: (row.messages || []).filter(m => m.role !== "system").map(m => ({
+                        role: m.role,
+                        isSummary: !!m.isSummary,
+                        content: typeof m.content === "string" ? m.content : contentToText(m.content),
+                    })),
+                });
+                scCurrentChatId = row.id;
+                document.getElementById("savedChatsSidebar").classList.remove("open");
+                showToast("💾 Chat restored.");
+            } catch (e) {
+                showToast("⚠️ Could not load the saved chat.", { error: true });
+            }
+        }
+
+        document.getElementById("savedChatsBtn").addEventListener("click", () => {
+            renderSavedChatsList();
+            document.getElementById("savedChatsSidebar").classList.toggle("open");
+        });
+        document.getElementById("scCloseBtn").addEventListener("click", () => {
+            document.getElementById("savedChatsSidebar").classList.remove("open");
+        });
 
         // ========== URL-Fragment Configuration ==========
         // A link can pre-wire the setup via hash params: #api=…&model=…&key=…&persona=…
